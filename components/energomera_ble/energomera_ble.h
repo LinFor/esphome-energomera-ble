@@ -33,7 +33,7 @@ using ble_defer_fn_t = std::function<void()>;  // NOLINT
 
 static constexpr size_t RX_HANDLES_NUM = 15;
 static constexpr size_t TX_BUFFER_SIZE = 64;
-static constexpr size_t DEFAULT_RX_BUFFER_SIZE = 1024;
+static constexpr size_t DEFAULT_RX_BUFFER_SIZE = 384;  // 15 RX chars * (MTU 23 - 1) = 330 bytes + margin
 
 static constexpr size_t DESIRED_MTU = 64;
 
