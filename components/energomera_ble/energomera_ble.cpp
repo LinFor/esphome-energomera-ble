@@ -140,7 +140,7 @@ void EnergomeraBleComponent::setup() {
              (unsigned) DEFAULT_RX_BUFFER_SIZE);
     this->rx_buffer_size_ = DEFAULT_RX_BUFFER_SIZE;
   }
-  this->rx_buffer_.assign(this->rx_buffer_size_, 0);
+  this->rx_buffer_.assign(this->rx_buffer_size_ + 1, 0);
 
   this->request_iter = this->sensors_.begin();
   this->sensor_iter = this->sensors_.begin();
@@ -309,7 +309,8 @@ void EnergomeraBleComponent::loop() {
         if (this->rx_len_ == 0)
           break;
 
-        auto brackets_found = get_values_from_brackets_(in_param_ptr, vals);
+        size_t in_param_len = this->rx_len_ > 0 ? this->rx_len_ - 1 : 0;
+        auto brackets_found = get_values_from_brackets_(in_param_ptr, in_param_len, vals);
         if (!brackets_found)
           break;
 
@@ -368,22 +369,26 @@ void EnergomeraBleComponent::loop() {
   }
 }
 
-uint8_t EnergomeraBleComponent::get_values_from_brackets_(char *line, ValueRefsArray &vals) {
+uint8_t EnergomeraBleComponent::get_values_from_brackets_(char *line, size_t max_len, ValueRefsArray &vals) {
   // line = "VOLTA(100.1)VOLTA(200.1)VOLTA(300.1)VOLTA(400.1)"
   vals.fill(empty_str);
 
   uint8_t idx = 0;
   bool got_param_name{false};
   char *p = line;
-  while (*p && idx < VAL_NUM) {
+  char *end_limit = line + max_len;
+  while (p < end_limit && *p && idx < VAL_NUM) {
     if (*p == '(') {
       if (!got_param_name) {
         got_param_name = true;
         *p = '\0';  // null-terminate param name
       }
       char *start = p + 1;
-      char *end = strchr(start, ')');
-      if (end) {
+      char *end = start;
+      while (end < end_limit && *end && *end != ')') {
+        end++;
+      }
+      if (end < end_limit && *end == ')') {
         *end = '\0';  // null-terminate value
         if (idx < VAL_NUM) {
           vals[idx++] = start;
@@ -393,8 +398,17 @@ uint8_t EnergomeraBleComponent::get_values_from_brackets_(char *line, ValueRefsA
     }
     p++;
   }
-  if (idx == VAL_NUM && p != nullptr && strchr(p, '(') != nullptr) {
-    ESP_LOGW(TAG, "Response for '%s' has more than %u values, extra values dropped", line, (unsigned) VAL_NUM);
+  if (idx == VAL_NUM && p < end_limit) {
+    bool has_more = false;
+    for (char *q = p; q < end_limit && *q; q++) {
+      if (*q == '(') {
+        has_more = true;
+        break;
+      }
+    }
+    if (has_more) {
+      ESP_LOGW(TAG, "Response for '%s' has more than %u values, extra values dropped", line, (unsigned) VAL_NUM);
+    }
   }
   return idx;  // at least one bracket found
 }
@@ -779,6 +793,8 @@ void EnergomeraBleComponent::ble_initiate_fragment_reads_(uint8_t fragments_to_r
   this->rx_fragments_expected_ = fragments;
   this->rx_current_fragment_ = 0;
   this->rx_len_ = 0;
+  if (!this->rx_buffer_.empty())
+    this->rx_buffer_[0] = 0;
 
   this->ble_request_next_fragment_();
 }
@@ -792,6 +808,7 @@ void EnergomeraBleComponent::ble_request_next_fragment_() {
     for (size_t i = 0; i < this->rx_len_; i++) {
       this->rx_buffer_[i] = this->rx_buffer_[i] & 0x7F;
     }
+    this->rx_buffer_[this->rx_len_] = 0;
     ESP_LOGV(TAG, "RX: %s", format_frame_pretty(this->rx_buffer_.data(), this->rx_len_).c_str());
     this->log_hex_("RX", this->rx_buffer_.data(), this->rx_len_);
     return;
@@ -829,6 +846,7 @@ void EnergomeraBleComponent::ble_read_fragment_(const esp_ble_gattc_cb_param_t::
 
   memcpy(this->rx_buffer_.data() + this->rx_len_, param.value, param.value_len);
   this->rx_len_ += param.value_len;
+  this->rx_buffer_[this->rx_len_] = 0;
 
   this->rx_current_fragment_++;
   this->ble_request_next_fragment_();
@@ -971,6 +989,9 @@ void EnergomeraBleComponent::gattc_event_handler(esp_gattc_cb_event_t event, esp
       this->flags_.already_disconnected = true;
 
       if (this->state_ != FsmState::PUBLISH) {
+        if (this->poll_active_) {
+          this->mark_poll_failed_();
+        }
         SET_STATE(FsmState::IDLE);
       }
       break;

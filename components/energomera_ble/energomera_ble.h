@@ -188,7 +188,7 @@ class EnergomeraBleComponent : public PollingComponent, public ble_client::BLECl
   void internal_safeguard_();
 
   char *get_nth_value_from_csv_(char *line, uint8_t idx);
-  uint8_t get_values_from_brackets_(char *line, ValueRefsArray &vals);
+  uint8_t get_values_from_brackets_(char *line, size_t max_len, ValueRefsArray &vals);
 };
 
 }  // namespace energomera_ble
