@@ -37,6 +37,13 @@ static constexpr size_t DEFAULT_RX_BUFFER_SIZE = 1024;
 
 static constexpr size_t DESIRED_MTU = 64;
 
+#ifdef USE_DATETIME_DATETIME
+class EnergomeraLastUpdateDatetime : public datetime::DateTimeEntity {
+ public:
+  void control(const datetime::DateTimeCall &call) override {}
+};
+#endif
+
 class EnergomeraBleComponent : public PollingComponent, public ble_client::BLEClientNode {
  public:
   EnergomeraBleComponent(){};

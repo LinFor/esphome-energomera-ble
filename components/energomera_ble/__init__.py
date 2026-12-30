@@ -50,6 +50,9 @@ energomera_ble_ns = cg.esphome_ns.namespace("energomera_ble")
 EnergomeraBle = energomera_ble_ns.class_(
     "EnergomeraBleComponent", cg.Component, ble_client.BLEClientNode
 )
+EnergomeraLastUpdateDatetime = energomera_ble_ns.class_(
+    "EnergomeraLastUpdateDatetime", esphome_datetime.DateTimeEntity
+)
 
 
 def validate_request_format(value):
@@ -114,7 +117,10 @@ CONFIG_SCHEMA = cv.All(
                 ),
                 key=CONF_NAME,
             ),
-            cv.Optional(CONF_LAST_UPDATE): cv.use_id(esphome_datetime.DateTimeEntity),
+            cv.Optional(CONF_LAST_UPDATE): cv.maybe_simple_value(
+                esphome_datetime.datetime_schema(EnergomeraLastUpdateDatetime),
+                key=CONF_NAME,
+            ),
             cv.Optional(CONF_LAST_UPDATE_TEXT): cv.maybe_simple_value(
                 esphome_text_sensor.text_sensor_schema(
                     entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
@@ -152,8 +158,8 @@ async def to_code(config):
         sens = await esphome_sensor.new_sensor(failed_cycles_config)
         cg.add(var.set_failed_cycles_sensor(sens))
 
-    if CONF_LAST_UPDATE in config:
-        dt = await cg.get_variable(config[CONF_LAST_UPDATE])
+    if last_update_config := config.get(CONF_LAST_UPDATE):
+        dt = await esphome_datetime.new_datetime(last_update_config)
         cg.add(var.set_last_update_datetime(dt))
 
     if last_update_text_config := config.get(CONF_LAST_UPDATE_TEXT):
