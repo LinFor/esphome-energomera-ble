@@ -135,6 +135,13 @@ void EnergomeraBleComponent::setup() {
     return;
   }
 
+  if (this->rx_buffer_size_ < 64) {
+    ESP_LOGW(TAG, "RX buffer size %u is too small, using %u", (unsigned) this->rx_buffer_size_,
+             (unsigned) DEFAULT_RX_BUFFER_SIZE);
+    this->rx_buffer_size_ = DEFAULT_RX_BUFFER_SIZE;
+  }
+  this->rx_buffer_.assign(this->rx_buffer_size_, 0);
+
   this->request_iter = this->sensors_.begin();
   this->sensor_iter = this->sensors_.begin();
 
@@ -160,6 +167,72 @@ void EnergomeraBleComponent::dump_config() {
   } else {
     ESP_LOGCONFIG(TAG, "  target address: not set");
   }
+  ESP_LOGCONFIG(TAG, "  RX buffer size: %u", (unsigned) this->rx_buffer_size_);
+  ESP_LOGCONFIG(TAG, "  Tries till reboot: %u", (unsigned) this->tries_till_reboot_);
+}
+
+void EnergomeraBleComponent::mark_poll_start_() {
+  this->poll_active_ = true;
+  this->poll_started_ms_ = millis();
+}
+
+void EnergomeraBleComponent::mark_poll_success_() {
+  if (!this->poll_active_)
+    return;
+  this->poll_active_ = false;
+  this->successful_cycles_++;
+  uint32_t duration_ms = millis() - this->poll_started_ms_;
+  ESP_LOGI(TAG, "Poll complete: %u ms, successful cycles: %u", (unsigned) duration_ms,
+           (unsigned) this->successful_cycles_);
+  if (this->last_poll_duration_sensor_ != nullptr)
+    this->last_poll_duration_sensor_->publish_state(duration_ms);
+  if (this->successful_cycles_sensor_ != nullptr)
+    this->successful_cycles_sensor_->publish_state(this->successful_cycles_);
+  if (this->failed_cycles_sensor_ != nullptr)
+    this->failed_cycles_sensor_->publish_state(this->failed_cycles_);
+
+#ifdef USE_TEXT_SENSOR
+  if (this->last_update_text_sensor_ != nullptr) {
+#ifdef USE_TIME
+    if (this->time_source_ != nullptr) {
+      auto now = this->time_source_->now();
+      if (now.is_valid()) {
+        this->last_update_text_sensor_->publish_state(now.strftime("%Y-%m-%d %H:%M:%S"));
+      }
+    }
+#endif
+  }
+#endif
+#ifdef USE_DATETIME_DATETIME
+  if (this->last_update_datetime_ != nullptr) {
+#ifdef USE_TIME
+    if (this->time_source_ != nullptr) {
+      auto now = this->time_source_->now();
+      if (now.is_valid()) {
+        auto call = this->last_update_datetime_->make_call();
+        call.set_datetime(now.year, now.month, now.day_of_month, now.hour, now.minute, now.second);
+        call.perform();
+      }
+    }
+#endif
+  }
+#endif
+}
+
+void EnergomeraBleComponent::mark_poll_failed_() {
+  if (!this->poll_active_)
+    return;
+  this->poll_active_ = false;
+  this->failed_cycles_++;
+  uint32_t duration_ms = millis() - this->poll_started_ms_;
+  ESP_LOGW(TAG, "Poll failed after %u ms (state=%s, errors=%u, failed cycles=%u)", (unsigned) duration_ms,
+           this->state_to_string_(this->state_), (unsigned) this->error_states, (unsigned) this->failed_cycles_);
+  if (this->last_poll_duration_sensor_ != nullptr)
+    this->last_poll_duration_sensor_->publish_state(duration_ms);
+  if (this->successful_cycles_sensor_ != nullptr)
+    this->successful_cycles_sensor_->publish_state(this->successful_cycles_);
+  if (this->failed_cycles_sensor_ != nullptr)
+    this->failed_cycles_sensor_->publish_state(this->failed_cycles_);
 }
 
 void EnergomeraBleComponent::register_sensor(EnergomeraBleSensorBase *sensor) {
@@ -183,7 +256,7 @@ void EnergomeraBleComponent::sync_device_time() {
 
 void EnergomeraBleComponent::loop() {
   ValueRefsArray vals;                                 // values from brackets, refs to this->buffers_.in
-  char *in_param_ptr = (char *) &this->rx_buffer_[1];  // ref to second byte, first is STX/SOH in R1 requests
+  char *in_param_ptr = (char *) this->rx_buffer_.data() + 1;  // ref to second byte, first is STX/SOH in R1 requests
 
   switch (this->state_) {
     case FsmState::IDLE: {
@@ -212,7 +285,7 @@ void EnergomeraBleComponent::loop() {
 
       auto req = this->request_iter->first;
       this->prepare_request_frame_(req.c_str());
-      ESP_LOGI(TAG, "Sending request %s (%u bytes payload)", req.c_str(), this->tx_data_remaining_);
+      ESP_LOGD(TAG, "Sending request %s (%u bytes payload)", req.c_str(), this->tx_data_remaining_);
       this->send_next_fragment_();
     } break;
 
@@ -282,6 +355,7 @@ void EnergomeraBleComponent::loop() {
         if (this->signal_strength_ != nullptr) {
           this->signal_strength_->publish_state(this->rssi_);
         }
+        this->mark_poll_success_();
         SET_STATE(FsmState::IDLE);
       }
     } break;
@@ -318,6 +392,9 @@ uint8_t EnergomeraBleComponent::get_values_from_brackets_(char *line, ValueRefsA
       }
     }
     p++;
+  }
+  if (idx == VAL_NUM && p != nullptr && strchr(p, '(') != nullptr) {
+    ESP_LOGW(TAG, "Response for '%s' has more than %u values, extra values dropped", line, (unsigned) VAL_NUM);
   }
   return idx;  // at least one bracket found
 }
@@ -474,7 +551,8 @@ void EnergomeraBleComponent::try_connect() {
              this->state_to_string_(this->state_));
     return;
   }
-  ESP_LOGI(TAG, "Initiating data collection from Energomera BLE device");
+  this->mark_poll_start_();
+  ESP_LOGI(TAG, "Poll started (requests queued: %u)", (unsigned) this->sensors_.size());
 
   SET_STATE(FsmState::STARTING);
 
@@ -692,8 +770,11 @@ void EnergomeraBleComponent::ble_initiate_fragment_reads_(uint8_t fragments_to_r
     ESP_LOGW(TAG, "Meter reported 0 fragments to read, reading 1");
     fragments = 1;
   }
-  if (fragments > RX_HANDLES_NUM)
+  if (fragments > RX_HANDLES_NUM) {
+    ESP_LOGW(TAG, "Meter reported %u RX fragments, limit is %u; clamping (response may be truncated)",
+             (unsigned) fragments_to_read, (unsigned) RX_HANDLES_NUM);
     fragments = RX_HANDLES_NUM;
+  }
 
   this->rx_fragments_expected_ = fragments;
   this->rx_current_fragment_ = 0;
@@ -711,8 +792,8 @@ void EnergomeraBleComponent::ble_request_next_fragment_() {
     for (size_t i = 0; i < this->rx_len_; i++) {
       this->rx_buffer_[i] = this->rx_buffer_[i] & 0x7F;
     }
-    ESP_LOGV(TAG, "RX: %s", format_frame_pretty(this->rx_buffer_, this->rx_len_).c_str());
-    this->log_hex_("RX", this->rx_buffer_, this->rx_len_);
+    ESP_LOGV(TAG, "RX: %s", format_frame_pretty(this->rx_buffer_.data(), this->rx_len_).c_str());
+    this->log_hex_("RX", this->rx_buffer_.data(), this->rx_len_);
     return;
   }
 
@@ -739,10 +820,14 @@ void EnergomeraBleComponent::ble_read_fragment_(const esp_ble_gattc_cb_param_t::
     return;
   }
 
-  if (this->rx_len_ + param.value_len > RX_BUFFER_SIZE)
+  if (this->rx_len_ + param.value_len > this->rx_buffer_.size()) {
+    ESP_LOGW(TAG, "RX buffer overflow: %u + %u > %u bytes, response dropped",
+             (unsigned) this->rx_len_, (unsigned) param.value_len, (unsigned) this->rx_buffer_.size());
+    SET_STATE(FsmState::ERROR);
     return;
+  }
 
-  memcpy(this->rx_buffer_ + this->rx_len_, param.value, param.value_len);
+  memcpy(this->rx_buffer_.data() + this->rx_len_, param.value, param.value_len);
   this->rx_len_ += param.value_len;
 
   this->rx_current_fragment_++;
@@ -978,6 +1063,9 @@ const char *EnergomeraBleComponent::state_to_string_(FsmState state) const {
 void EnergomeraBleComponent::set_state_(FsmState state) {
   ESP_LOGV(TAG, "State change: %s -> %s", state_to_string_(this->state_), state_to_string_(state));
   this->state_ = state;
+  if (state == FsmState::ERROR) {
+    this->mark_poll_failed_();
+  }
 }
 
 }  // namespace energomera_ble

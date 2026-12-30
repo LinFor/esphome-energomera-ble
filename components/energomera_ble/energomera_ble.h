@@ -6,6 +6,12 @@
 #ifdef USE_TIME
 #include "esphome/components/time/real_time_clock.h"
 #endif
+#ifdef USE_DATETIME_DATETIME
+#include "esphome/components/datetime/datetime_entity.h"
+#endif
+#ifdef USE_TEXT_SENSOR
+#include "esphome/components/text_sensor/text_sensor.h"
+#endif
 
 #include <esp_gattc_api.h>
 
@@ -27,7 +33,7 @@ using ble_defer_fn_t = std::function<void()>;  // NOLINT
 
 static constexpr size_t RX_HANDLES_NUM = 15;
 static constexpr size_t TX_BUFFER_SIZE = 64;
-static constexpr size_t RX_BUFFER_SIZE = 256;
+static constexpr size_t DEFAULT_RX_BUFFER_SIZE = 1024;
 
 static constexpr size_t DESIRED_MTU = 64;
 
@@ -43,6 +49,16 @@ class EnergomeraBleComponent : public PollingComponent, public ble_client::BLECl
 
   void set_passkey(uint32_t passkey) { this->passkey_ = passkey % 1000000U; };
   void set_signal_strength(sensor::Sensor *signal_strength) { signal_strength_ = signal_strength; }
+  void set_last_poll_duration_sensor(sensor::Sensor *s) { this->last_poll_duration_sensor_ = s; }
+  void set_successful_cycles_sensor(sensor::Sensor *s) { this->successful_cycles_sensor_ = s; }
+  void set_failed_cycles_sensor(sensor::Sensor *s) { this->failed_cycles_sensor_ = s; }
+#ifdef USE_DATETIME_DATETIME
+  void set_last_update_datetime(datetime::DateTimeEntity *dt) { this->last_update_datetime_ = dt; }
+#endif
+#ifdef USE_TEXT_SENSOR
+  void set_last_update_text_sensor(text_sensor::TextSensor *s) { this->last_update_text_sensor_ = s; }
+#endif
+  void set_rx_buffer_size(size_t size) { this->rx_buffer_size_ = size; }
   void set_tries_till_reboot(uint16_t tries) { this->tries_till_reboot_ = tries; };
   void register_sensor(EnergomeraBleSensorBase *sensor);
 
@@ -122,7 +138,8 @@ class EnergomeraBleComponent : public PollingComponent, public ble_client::BLECl
   uint8_t tx_sequence_counter_{0};
   bool tx_fragment_started_{false};
 
-  uint8_t rx_buffer_[RX_BUFFER_SIZE];
+  std::vector<uint8_t> rx_buffer_;
+  size_t rx_buffer_size_{DEFAULT_RX_BUFFER_SIZE};
   size_t rx_len_{0};
   uint8_t rx_fragments_expected_{0};
   uint8_t rx_current_fragment_{0};
@@ -131,7 +148,7 @@ class EnergomeraBleComponent : public PollingComponent, public ble_client::BLECl
   uint32_t passkey_{0};
   
   uint16_t error_states{0};
-    uint16_t tries_till_reboot_{60};
+  uint16_t tries_till_reboot_{60};
   
 #ifdef USE_TIME
   time::RealTimeClock *time_source_{nullptr};
@@ -142,6 +159,24 @@ class EnergomeraBleComponent : public PollingComponent, public ble_client::BLECl
   SensorMap::iterator request_iter{nullptr};
   SensorMap::iterator sensor_iter{nullptr};
   sensor::Sensor *signal_strength_{nullptr};
+  sensor::Sensor *last_poll_duration_sensor_{nullptr};
+  sensor::Sensor *successful_cycles_sensor_{nullptr};
+  sensor::Sensor *failed_cycles_sensor_{nullptr};
+#ifdef USE_DATETIME_DATETIME
+  datetime::DateTimeEntity *last_update_datetime_{nullptr};
+#endif
+#ifdef USE_TEXT_SENSOR
+  text_sensor::TextSensor *last_update_text_sensor_{nullptr};
+#endif
+
+  uint32_t successful_cycles_{0};
+  uint32_t failed_cycles_{0};
+  uint32_t poll_started_ms_{0};
+  bool poll_active_{false};
+
+  void mark_poll_start_();
+  void mark_poll_success_();
+  void mark_poll_failed_();
 
   void internal_safeguard_();
 
