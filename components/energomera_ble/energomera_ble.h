@@ -40,7 +40,21 @@ static constexpr size_t DESIRED_MTU = 64;
 #ifdef USE_DATETIME_DATETIME
 class EnergomeraLastUpdateDatetime : public datetime::DateTimeEntity {
  public:
-  void control(const datetime::DateTimeCall &call) override {}
+  void control(const datetime::DateTimeCall &call) override {
+    if (call.get_year().has_value())
+      this->year_ = *call.get_year();
+    if (call.get_month().has_value())
+      this->month_ = *call.get_month();
+    if (call.get_day().has_value())
+      this->day_ = *call.get_day();
+    if (call.get_hour().has_value())
+      this->hour_ = *call.get_hour();
+    if (call.get_minute().has_value())
+      this->minute_ = *call.get_minute();
+    if (call.get_second().has_value())
+      this->second_ = *call.get_second();
+    this->publish_state();
+  }
 };
 #endif
 
